@@ -574,3 +574,42 @@ def smart_open(target):
 def open_application(app_name):
     """Open any application, folder, or file using smart_open."""
     return smart_open(app_name)
+
+
+def send_whatsapp_message(contact, message):
+    """Open WhatsApp, search for contact, and send a message via AppleScript UI Automation."""
+    script = f'''
+    tell application "WhatsApp" to activate
+    delay 1.0
+    tell application "System Events"
+        tell process "WhatsApp"
+            -- focus search bar using Command + F
+            keystroke "f" using command down
+            delay 0.5
+            -- type the contact name
+            keystroke "{contact}"
+            delay 1.2
+            -- press return to select the contact and enter the chat
+            key code 36
+            delay 0.5
+            -- type the message
+            keystroke "{message}"
+            delay 0.5
+            -- press return to send
+            key code 36
+        end tell
+    end tell
+    '''
+    success, err = run_applescript(script)
+    if success:
+        return f"WhatsApp message '{message}' sent to {contact} professor."
+    return f"Failed to send WhatsApp message. error: {err}"
+
+
+def search_tradingview(symbol):
+    """Open a TradingView chart directly for the given symbol."""
+    import webbrowser
+    symbol = symbol.upper().strip()
+    url = f"https://www.tradingview.com/chart/?symbol={symbol}"
+    webbrowser.open(url)
+    return f"TradingView chart for {symbol} open panren professor."

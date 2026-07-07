@@ -7,6 +7,7 @@ from router import route_command
 import customtkinter as ctk
 import threading
 import queue
+import concurrent.futures
 import numpy as np
 import sounddevice as sd
 import speech_recognition as sr
@@ -16,6 +17,7 @@ import subprocess
 import time
 import os
 import re
+import traceback
 
 from faster_whisper import WhisperModel
 
@@ -110,6 +112,10 @@ output_box.pack(pady=20)
 # =========================================================
 
 active_tts_process = None
+command_executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+speech_queue = queue.Queue()
+assistant_awake = False
+assistant_awake_lock = threading.Lock()
 
 def stop_speaking():
     global active_tts_process
@@ -134,28 +140,177 @@ def wait_for_speech():
         except Exception:
             pass
 
-def speak(text):
-    global active_tts_process
-    stop_speaking()
-
-    print(f"\nSPYDER: {text}\n")
-
-    output_box.insert(
-        "end",
-        f"\nSpyder: {text}\n"
-    )
-
+def update_output_box(text):
+    output_box.insert("end", text)
     output_box.see("end")
 
+def speech_worker():
+    global active_tts_process
+    while True:
+        text = speech_queue.get()
+        if text is None:
+            break
+        stop_speaking()
+        try:
+            active_tts_process = subprocess.Popen([
+                "say",
+                text
+            ])
+            active_tts_process.wait()
+        except Exception as e:
+            print("TTS Error:", e)
+        finally:
+            active_tts_process = None
+
+def speak(text):
+    print(f"\nSPYDER: {text}\n")
+    app.after(0, update_output_box, f"\nSpyder: {text}\n")
+    speech_queue.put(text)
+
+def set_awake(value):
+    global assistant_awake
+    with assistant_awake_lock:
+        assistant_awake = value
+
+def get_awake():
+    with assistant_awake_lock:
+        return assistant_awake
+
+def process_command_task(command):
+    command_lower = command.lower().strip()
+    if any(s in command_lower for s in ["go to sleep", "sleep now", "goodbye", "bye", "exit system"]):
+        set_awake(False)
+        speak("Going to sleep professor")
+        return
     try:
-        active_tts_process = subprocess.Popen([
-            "say",
-            text
-        ])
+        response = handle_command(command)
+        if response:
+            speak(response)
+        else:
+            speak("I did not understand that command professor")
+    except Exception as e:
+        print("Command worker error:", e)
+        speak("There was an error processing your command professor")
+
+
+def transcribe_audio_data(audio_data, is_wake_mode):
+    try:
+        raw_data = audio_data.get_raw_data(convert_rate=16000, convert_width=2)
+        audio_np = np.frombuffer(raw_data, dtype=np.int16).astype(np.float32) / 32768.0
+
+        initial_prompt = (
+            "Hey Jarvis, chrome open pannu, screenshot edu, volume increase pannu, "
+            "what is the price of bitcoin, open panna mudiyala professor, go to sleep now, "
+            "play music, folder open pannu, increase brightness, mute volume, next track."
+        )
+
+        segments, info = whisper_model.transcribe(
+            audio_np,
+            language="en",
+            beam_size=1,
+            vad_filter=True,
+            vad_parameters=dict(
+                min_silence_duration_ms=300,
+                speech_pad_ms=500,
+                threshold=0.35,
+            ),
+            condition_on_previous_text=False,
+            initial_prompt=initial_prompt
+        )
+
+        command = ""
+        for segment in segments:
+            if segment.no_speech_prob > 0.6:
+                continue
+            command += segment.text
+        command = command.strip()
+
+        if len(command) < 2:
+            return
+
+        words = command.lower().split()
+        if len(words) > 4:
+            unique_words = set(w.strip(',.!?') for w in words)
+            if len(unique_words) <= 3:
+                print(f"[Hallucination filtered]: '{command}'")
+                return
+
+        corrections = {
+            "dallas": "jarvis", "doris": "jarvis", "alice": "jarvis",
+            "davis": "jarvis", "dennis": "jarvis", "paris": "jarvis",
+            "boris": "jarvis", "harris": "jarvis", "darvis": "jarvis",
+            "gervis": "jarvis", "jervis": "jarvis", "nervous": "jarvis",
+            "harvest": "jarvis", "larvis": "jarvis", "charvis": "jarvis",
+            "jarves": "jarvis", "javis": "jarvis", "jarvus": "jarvis",
+            "jarvas": "jarvis", "jarbus": "jarvis",
+            "zavis": "jarvis", "zawis": "jarvis", "xarus": "jarvis",
+            "devils": "jarvis", "heads out whis": "hey jarvis",
+            "heads out, whis": "hey jarvis", "whis": "jarvis",
+            "joe's": "jarvis", "joeis": "jarvis", "driving": "jarvis",
+            "job is": "jarvis", "java": "jarvis", "jar": "jarvis",
+            "edu screenshot": "take screenshot",
+            "eduthu screenshot": "take screenshot",
+            "screenshot edu": "take screenshot",
+            "screenshot eduthu": "take screenshot",
+            "gugel": "google", "goggle": "google",
+            "crome": "chrome", "krom": "chrome",
+            "you tube": "youtube", "trading view": "tradingview",
+            "walume": "volume", "bolume": "volume", "volum": "volume",
+            "walum": "volume", "valom": "volume",
+            "brightnes": "brightness", "brighness": "brightness",
+            "brigtness": "brightness", "brighteness": "brightness",
+            "screenshut": "screenshot", "screnshot": "screenshot",
+            "screen shut": "screenshot", "screen shot": "screenshot",
+            "increse": "increase", "increese": "increase",
+            "decrese": "decrease", "decreese": "decrease",
+            "meut": "mute", "mew": "mute", "meute": "mute",
+            "unmew": "unmute", "unmeut": "unmute",
+            "analize": "analyze", "analyse": "analyze",
+            "blu tooth": "bluetooth", "blue tooth": "bluetooth",
+            "wi fi": "wifi", "why fi": "wifi",
+            "dark mold": "dark mode", "doc mode": "dark mode",
+        }
+
+        command = command.lower().strip()
+        for char in [".", ",", "!", "?", "-", ";", ":"]:
+            command = command.replace(char, "")
+        command = command.strip()
+
+        for wrong, right in corrections.items():
+            command = re.sub(r'\b' + re.escape(wrong) + r'\b', right, command)
+
+        if len(command) < 2:
+            return
+
+        command_lower = command
+
+        if is_wake_mode:
+            wake_detected = any(w in command_lower for w in WAKE_WORDS) or "wake up" in command_lower
+            if wake_detected:
+                print(f"\n*** WAKE WORD DETECTED: '{command}' ***\n")
+                set_awake(True)
+                speak("Yes Professor")
+            else:
+                print(f"[Standby Mode - Ignored]: '{command}'")
+            return
+
+        if not get_awake():
+            print(f"[Ignored command while standby]: '{command}'")
+            return
+
+        if any(s in command_lower for s in ["go to sleep", "sleep now", "goodbye", "bye", "exit system"]):
+            print(f"\n*** GOING TO SLEEP ***\n")
+            set_awake(False)
+            speak("Going to sleep professor")
+            return
+
+        print(f"\nRAW COMMAND: {command}\n")
+        app.after(0, update_output_box, f"\nYou: {command}\n")
+        process_command_task(command)
 
     except Exception as e:
+        print("Transcription worker error:", e)
 
-        print("TTS Error:", e)
 # =========================================================
 # AI
 # =========================================================
@@ -166,7 +321,7 @@ def ask_ai(prompt):
 
         response = ollama.chat(
 
-            model="qwen2.5:7b",
+            model="qwen2.5:3b",
 
             messages=[
 
@@ -543,8 +698,8 @@ wake_recognizer.non_speaking_duration = 0.3
 recognizer = sr.Recognizer()
 recognizer.dynamic_energy_threshold = True
 recognizer.energy_threshold = 400
-recognizer.pause_threshold = 1.5        # Wait 1.5s of silence before stopping
-recognizer.non_speaking_duration = 0.8  # More forgiving mid-sentence gaps
+recognizer.pause_threshold = 0.8        # Wait 0.8s of silence before stopping
+recognizer.non_speaking_duration = 0.6  # More forgiving mid-sentence gaps
 
 
 # =========================================================
@@ -620,7 +775,9 @@ def assistant_loop():
 
     whisper_model = WhisperModel(
         "base",
-        compute_type="int8"
+        device="cpu",
+        compute_type="int8",
+        cpu_threads=4
     )
 
     print("Whisper model loaded!")
@@ -638,12 +795,13 @@ def assistant_loop():
     except Exception as e:
         print("Calibrate error:", e)
 
-    is_awake = False
+    set_awake(False)
+    threading.Thread(target=speech_worker, daemon=True).start()
 
     while True:
 
         try:
-            if is_awake:
+            if get_awake():
                 status_label.configure(
                     text="Listening for command..."
                 )
@@ -660,152 +818,38 @@ def assistant_loop():
 
             # Use a shorter chunk and faster recognizer when listening for wake word
             # Use the full command recognizer (longer pause_threshold) for commands
-            if not is_awake:
+            if not get_awake():
                 with sr.Microphone() as source:
                     audio_data = wake_recognizer.listen(
                         source,
                         timeout=None,
                         phrase_time_limit=4  # "Hey Jarvis" — give 4s to avoid cutting off
                     )
+                is_wake_mode = True
             else:
                 with sr.Microphone() as source:
                     audio_data = recognizer.listen(
                         source,
                         timeout=None,
-                        phrase_time_limit=15  # Give user up to 15s to finish command
+                        phrase_time_limit=12  # Give user up to 12s to finish command
                     )
+                is_wake_mode = False
 
             status_label.configure(
                 text="Transcribing..."
             )
 
-            with open("command.wav", "wb") as f:
-                f.write(audio_data.get_wav_data())
-
-            # Use beam_size=1 (greedy) for wake word → instant
-            # Use beam_size=3 for commands → accurate but still fast
-            current_beam = 1 if not is_awake else 3
-
-            segments, info = whisper_model.transcribe(
-                "command.wav",
-                language="en",
-                beam_size=current_beam,
-                vad_filter=True,
-                vad_parameters=dict(
-                    min_silence_duration_ms=300,
-                    speech_pad_ms=500,
-                    threshold=0.35,
-                ),
-                condition_on_previous_text=False
+            command_executor.submit(
+                transcribe_audio_data,
+                audio_data,
+                is_wake_mode
+            )
+            status_label.configure(
+                text="Listening..."
             )
 
-            command = ""
-            for segment in segments:
-                # Skip segments where Whisper is not confident there's speech
-                if segment.no_speech_prob > 0.6:
-                    continue
-                command += segment.text
-            command = command.strip()
-
-            # Skip empty or too-short transcriptions
-            if len(command) < 2:
-                continue
-
-            # Detect hallucinated repetitive output (e.g. "mute, mute, mute, mute")
-            words = command.lower().split()
-            if len(words) > 4:
-                unique_words = set(w.strip(',.!?') for w in words)
-                if len(unique_words) <= 3:
-                    print(f"[Hallucination filtered]: '{command}'")
-                    continue
-
-            # Apply corrections (Whisper mishearings + Tanglish)
-            corrections = {
-                # Wake word corrections
-                "dallas": "jarvis", "doris": "jarvis", "alice": "jarvis",
-                "davis": "jarvis", "dennis": "jarvis", "paris": "jarvis",
-                "boris": "jarvis", "harris": "jarvis", "darvis": "jarvis",
-                "gervis": "jarvis", "jervis": "jarvis", "nervous": "jarvis",
-                "harvest": "jarvis", "larvis": "jarvis", "charvis": "jarvis",
-                "jarves": "jarvis", "javis": "jarvis", "jarvus": "jarvis",
-                "jarvas": "jarvis", "jarbus": "jarvis",
-                "zavis": "jarvis", "zawis": "jarvis", "xarus": "jarvis",
-                "devils": "jarvis", "heads out whis": "hey jarvis",
-                "heads out, whis": "hey jarvis", "whis": "jarvis",
-                "joe's": "jarvis", "joeis": "jarvis", "driving": "jarvis",
-                "job is": "jarvis", "java": "jarvis", "jar": "jarvis",
-                # Tanglish action words
-                "edu screenshot": "take screenshot",
-                "eduthu screenshot": "take screenshot",
-                "screenshot edu": "take screenshot",
-                "screenshot eduthu": "take screenshot",
-                # App / website corrections
-                "gugel": "google", "goggle": "google",
-                "crome": "chrome", "krom": "chrome",
-                "you tube": "youtube", "trading view": "tradingview",
-                # System command corrections
-                "walume": "volume", "bolume": "volume", "volum": "volume",
-                "walum": "volume", "valom": "volume",
-                "brightnes": "brightness", "brighness": "brightness",
-                "brigtness": "brightness", "brighteness": "brightness",
-                "screenshut": "screenshot", "screnshot": "screenshot",
-                "screen shut": "screenshot", "screen shot": "screenshot",
-                "increse": "increase", "increese": "increase",
-                "decrese": "decrease", "decreese": "decrease",
-                "meut": "mute", "mew": "mute", "meute": "mute",
-                "unmew": "unmute", "unmeut": "unmute",
-                "analize": "analyze", "analyse": "analyze",
-                "blu tooth": "bluetooth", "blue tooth": "bluetooth",
-                "wi fi": "wifi", "why fi": "wifi",
-                "dark mold": "dark mode", "doc mode": "dark mode",
-            }
-
-            # Lowercase the command and clean basic punctuation for robust comparison
-            command = command.lower().strip()
-            for char in [".", ",", "!", "?", "-", ";", ":"]:
-                command = command.replace(char, "")
-            command = command.strip()
-
-            for wrong, right in corrections.items():
-                command = re.sub(r'\b' + re.escape(wrong) + r'\b', right, command)
-
-            if len(command) < 2:
-                continue
-
-            command_lower = command
-
-            if not is_awake:
-                # Check for wake word
-                wake_detected = any(w in command_lower for w in WAKE_WORDS) or "wake up" in command_lower
-                if wake_detected:
-                    print(f"\n*** WAKE WORD DETECTED: '{command}' ***\n")
-                    is_awake = True
-                    speak("Yes Professor")
-                    wait_for_speech()
-                else:
-                    print(f"[Standby Mode - Ignored]: '{command}'")
-            else:
-                # Check for sleep command
-                sleep_detected = any(s in command_lower for s in ["go to sleep", "sleep now", "goodbye", "bye", "exit system"])
-                if sleep_detected:
-                    print(f"\n*** GOING TO SLEEP ***\n")
-                    is_awake = False
-                    speak("Going to sleep professor")
-                    wait_for_speech()
-                else:
-                    print(f"\nRAW COMMAND: {command}\n")
-
-                    output_box.insert(
-                        "end",
-                        f"\nYou: {command}\n"
-                    )
-                    output_box.see("end")
-
-                    response = handle_command(command)
-                    speak(response)
-                    wait_for_speech()
-
         except Exception as e:
+            traceback.print_exc()
             output_box.insert(
                 "end",
                 f"\nLoop Error: {e}\n"

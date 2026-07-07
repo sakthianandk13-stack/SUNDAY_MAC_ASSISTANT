@@ -27,6 +27,8 @@ from actions.system_actions import (
     open_application,
     trash_recent_screenshots,
     trash_item,
+    send_whatsapp_message,
+    search_tradingview,
 )
 
 
@@ -136,6 +138,11 @@ def normalize_tanglish(text):
 def route_command(command):
 
     text = command.lower().strip()
+
+    # If the user is expressing inability/failure in Thanglish (e.g., "mudiyala", "mudila"),
+    # do not route to system actions. Let it fall back to Ollama conversational model.
+    if any(neg in text for neg in ["mudiyala", "mudila", "mudiyathu", "mudiyatha", "mudiyaathu"]):
+        return None
 
     # Apply Tanglish normalization first so all patterns below work
     # for both English and Tanglish commands
@@ -390,6 +397,51 @@ def route_command(command):
         "computer sleep", "put mac to sleep",
     ]):
         return sleep_mac()
+
+    # =====================================================
+    # WHATSAPP AUTOMATION
+    # =====================================================
+    # Matches variations of: "send <message> to <contact> on whatsapp", "whatsapp <message> to <contact>"
+    wa_match1 = re.search(r'send\s+(.+?)\s+to\s+(.+?)\s+(?:on\s+)?whatsapp', text)
+    wa_match2 = re.search(r'whatsapp\s+(?:message\s+)?(.+?)\s+to\s+(.+)', text)
+    wa_match3 = re.search(r'send\s+to\s+(.+?)\s+(?:on\s+)?whatsapp\s+(?:message\s+)?(.+)', text)
+
+    if wa_match1:
+        message = wa_match1.group(1).strip()
+        contact = wa_match1.group(2).strip()
+        return send_whatsapp_message(contact, message)
+    elif wa_match2:
+        message = wa_match2.group(1).strip()
+        contact = wa_match2.group(2).strip()
+        return send_whatsapp_message(contact, message)
+    elif wa_match3:
+        contact = wa_match3.group(1).strip()
+        message = wa_match3.group(2).strip()
+        return send_whatsapp_message(contact, message)
+
+    # =====================================================
+    # TRADINGVIEW SEARCH
+    # =====================================================
+    symbol = None
+    # 1. Matches: "open tradingview and search <symbol>" or "tradingview search <symbol>"
+    m1 = re.search(r'(?:open\s+)?tradingview\s+(?:and\s+)?(?:search|show|open|view)\s+(.+)', text)
+    if m1:
+        symbol = m1.group(1).strip()
+    else:
+        # 2. Matches: "search <symbol> on tradingview" or "show <symbol> in tradingview"
+        m2 = re.search(r'(?:search|show|open|view)\s+(.+?)\s+(?:on|in)\s+tradingview', text)
+        if m2:
+            symbol = m2.group(1).strip()
+        else:
+            # 3. Matches: "tradingview <symbol>"
+            m3 = re.search(r'tradingview\s+(?:search\s+|show\s+|open\s+|view\s+)?(.+)', text)
+            if m3:
+                symbol = m3.group(1).strip()
+
+    if symbol:
+        symbol = re.sub(r'\b(?:chart|symbol|price|stock)\b', '', symbol).strip()
+        if symbol:
+            return search_tradingview(symbol)
 
     # =====================================================
     # OPEN APPS, FILES & FOLDERS
