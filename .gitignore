@@ -153,4 +153,5 @@ Thumbs.db
 # Project-specific ignored files
 *.wav
 *.png
+!templates/**/*.png
 memory.json
