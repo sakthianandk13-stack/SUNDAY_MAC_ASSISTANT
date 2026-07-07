@@ -3,8 +3,13 @@ import sounddevice as sd
 import numpy as np
 import time
 
-# Load wakeword model
-model = Model()
+import openwakeword.utils
+
+# Download models if they don't exist
+openwakeword.utils.download_models()
+
+# Load wakeword model using ONNX (since TFLite is missing)
+model = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
 
 print("Listening for 'Hey Jarvis'...")
 
@@ -20,7 +25,8 @@ def callback(indata, frames, time_info, status):
     global last_detection_time
     global last_print_time
 
-    audio = indata.flatten().astype(np.float32)
+    # OpenWakeWord requires raw int16 PCM audio (NOT float32 normalized)
+    audio = indata.flatten().copy()
 
     prediction = model.predict(audio)
 
@@ -34,7 +40,7 @@ def callback(indata, frames, time_info, status):
         last_print_time = current_time
 
     # Wake word detection with cooldown
-    if score > 0.15:
+    if score > 0.5:  # Scores are 0.0–1.0; raise if false triggers, lower if not detecting
 
         if current_time - last_detection_time > COOLDOWN_SECONDS:
             print("\nWAKE WORD DETECTED!\n")

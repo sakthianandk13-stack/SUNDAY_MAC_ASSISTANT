@@ -1,107 +1,164 @@
-import time
+from actions.apps import open_application
+from memory_manager import (
+    load_memory,
+    save_memory
+)
+from router import route_command
+import customtkinter as ctk
+import threading
 import queue
 import numpy as np
 import sounddevice as sd
 import speech_recognition as sr
-import pyttsx3
-import pyautogui
+import ollama
 import webbrowser
 import subprocess
-import ollama
+import time
+import os
+import re
 
-from openwakeword.model import Model
 from faster_whisper import WhisperModel
 
-from smart_vision import analyze_screen
+# smart_vision is imported lazily to avoid slow torch/easyocr loading at startup
 
 
-# =====================================================
+# =========================================================
+# GUI
+# =========================================================
+
+ctk.set_appearance_mode("dark")
+
+app = ctk.CTk()
+
+app.geometry("1100x750")
+
+app.title("PROJECT SPYDER")
+
+
+# =========================================================
+# TITLE
+# =========================================================
+
+title = ctk.CTkLabel(
+
+    app,
+
+    text="PROJECT SPYDER",
+
+    font=("Arial", 38, "bold")
+
+)
+
+title.pack(pady=20)
+
+
+# =========================================================
+# STATUS
+# =========================================================
+
+status_label = ctk.CTkLabel(
+
+    app,
+
+    text="Starting...",
+
+    font=("Arial", 22)
+
+)
+
+status_label.pack(pady=10)
+
+
+# =========================================================
+# WAKE SCORE
+# =========================================================
+
+wake_label = ctk.CTkLabel(
+
+    app,
+
+    text="Wake Score: 0.00",
+
+    font=("Arial", 18)
+
+)
+
+wake_label.pack(pady=5)
+
+
+# =========================================================
+# OUTPUT BOX
+# =========================================================
+
+output_box = ctk.CTkTextbox(
+
+    app,
+
+    width=900,
+
+    height=450,
+
+    font=("Arial", 16)
+
+)
+
+output_box.pack(pady=20)
+
+
+# =========================================================
 # TEXT TO SPEECH
-# =====================================================
+# =========================================================
 
-engine = pyttsx3.init()
+active_tts_process = None
 
-engine.setProperty("rate", 185)
+def stop_speaking():
+    global active_tts_process
+    if active_tts_process and active_tts_process.poll() is None:
+        try:
+            active_tts_process.terminate()
+            active_tts_process.wait(timeout=1.0)
+        except Exception:
+            try:
+                active_tts_process.kill()
+            except Exception:
+                pass
+        active_tts_process = None
+        return True
+    return False
 
+def wait_for_speech():
+    global active_tts_process
+    if active_tts_process and active_tts_process.poll() is None:
+        try:
+            active_tts_process.wait()
+        except Exception:
+            pass
 
 def speak(text):
+    global active_tts_process
+    stop_speaking()
 
-    print(f"\nSpyder: {text}")
+    print(f"\nSPYDER: {text}\n")
 
-    engine.stop()
-
-    engine.say(text)
-
-    engine.runAndWait()
-
-
-# =====================================================
-# SPEECH RECOGNITION
-# =====================================================
-
-recognizer = sr.Recognizer()
-
-recognizer.energy_threshold = 1500
-
-recognizer.dynamic_energy_threshold = True
-
-
-# =====================================================
-# WHISPER MODEL
-# =====================================================
-
-print("Loading Whisper model...")
-
-whisper_model = WhisperModel(
-    "base",
-    compute_type="int8"
-)
-
-
-# =====================================================
-# WAKEWORD MODEL
-# =====================================================
-
-print("Loading wakeword model...")
-
-owwModel = Model(
-    wakeword_models=["hey_jarvis"]
-)
-
-
-# =====================================================
-# AUDIO QUEUE
-# =====================================================
-
-audio_queue = queue.Queue()
-
-
-# =====================================================
-# AUDIO CALLBACK
-# =====================================================
-
-def audio_callback(indata, frames, time_info, status):
-
-    audio = np.frombuffer(
-        indata,
-        dtype=np.int16
+    output_box.insert(
+        "end",
+        f"\nSpyder: {text}\n"
     )
 
-    audio = audio.flatten()
+    output_box.see("end")
 
-    audio_queue.put(audio)
+    try:
+        active_tts_process = subprocess.Popen([
+            "say",
+            text
+        ])
 
+    except Exception as e:
 
-# =====================================================
-# MEMORY
-# =====================================================
-
-memory = {}
-
-
-# =====================================================
-# OLLAMA AI
-# =====================================================
+        print("TTS Error:", e)
+# =========================================================
+# AI
+# =========================================================
 
 def ask_ai(prompt):
 
@@ -109,22 +166,51 @@ def ask_ai(prompt):
 
         response = ollama.chat(
 
-            model="qwen2.5:3b",
+            model="qwen2.5:7b",
 
             messages=[
 
                 {
                     "role": "system",
-                    "content":
-                    """
-                    You are Project Spyder,
-                    an advanced AI assistant.
 
-                    Keep answers short,
-                    natural,
-                    intelligent,
-                    and voice-friendly.
-                    """
+                    "content":
+"""
+You are Project Spyder.
+
+Owner: Sakthi Anand.
+
+You are a Tamil AI assistant.
+
+IMPORTANT RULES:
+
+1. ALWAYS respond in English or Tanglish only.
+2. NEVER respond in Hindi.
+3. NEVER respond in Chinese.
+4. NEVER respond in Japanese.
+5. NEVER respond in any language other than English or Tanglish.
+6. If user speaks Tanglish, reply in Tanglish.
+7. If user speaks English, reply in English.
+8. Keep replies short and conversational.
+9. Explain technical topics in simple words.
+
+Examples:
+
+User: bitcoin na ena
+Assistant: Bitcoin oru digital currency professor.
+
+User: flask routing na ena
+Assistant: Flask la URL ah function oda connect panrathu routing professor.
+
+User: chrome open pannu
+Assistant: Chrome open panren professor.
+
+User: what is bitcoin
+Assistant: Bitcoin is a digital currency professor.
+
+Never use Chinese characters.
+Never use Hindi script.
+Never translate into other languages.
+"""
                 },
 
                 {
@@ -137,493 +223,636 @@ def ask_ai(prompt):
 
         return response["message"]["content"]
 
-    except Exception as e:
-
-        return f"AI error: {e}"
-
-
-# =====================================================
-# SYSTEM FUNCTIONS
-# =====================================================
-
-def open_application(app_name):
-
-    try:
-
-        subprocess.Popen(
-            ["open", "-a", app_name]
-        )
-
-        return f"Opening {app_name}"
-
     except:
 
-        return "Failed to open application"
+        return "AI response error professor"
 
 
-def open_website(url):
+# =========================================================
+# MEMORY
+# ========================================================
 
-    webbrowser.open(url)
-
-    return "Opening website"
-
-
-def search_google(query):
-
-    webbrowser.open(
-        f"https://google.com/search?q={query}"
-    )
-
-    return f"Searching Google for {query}"
+memory = load_memory()
 
 
-def search_youtube(query):
+# =========================================================
+# COMMAND HANDLER
+# =========================================================
 
-    webbrowser.open(
-        f"https://youtube.com/results?search_query={query}"
-    )
+def handle_command(command):
 
-    return f"Searching YouTube for {query}"
+    command = command.lower().strip()
 
+    # Apply Tanglish normalization so commands like "edu screenshot",
+    # "screenshot bin la podu" etc. are translated to English first
+    from router import normalize_tanglish
+    command = normalize_tanglish(command)
 
-# =====================================================
-# ACTION HANDLER
-# =====================================================
+    # =====================================================
+    # ROUTER (System Actions)
+    # =====================================================
+    route_res = route_command(command)
+    if route_res is not None:
+        return route_res
 
-def handle_action(command):
-
-    command = command.lower()
-
-    # -------------------------------------------------
+    # =====================================================
     # MEMORY
-    # -------------------------------------------------
+    # =====================================================
 
-    if "remember my name is" in command:
+    if "remember" in command and "name" in command:
 
-        name = (
-            command
-            .replace(
-                "remember my name is",
-                ""
-            )
-            .strip()
-        )
+        try:
 
-        memory["name"] = name
+            name = command.split("is")[-1].strip()
 
-        return (
-            f"I will remember that your name is {name}"
-        )
+            memory["name"] = name
+
+            save_memory(memory)
+
+            return f"Okay professor, unga peru {name} nu remember panniten"
+
+        except:
+
+            return "Name remember panna mudiyala professor"
+
+    # =====================================================
 
     if (
-        "what is my name" in command
-        or "who am i" in command
+        "my name" in command
+        or "en peru" in command
     ):
 
         if "name" in memory:
 
-            return (
-                f"Your name is {memory['name']}"
-            )
+            return f"Ungaloda peru {memory['name']} professor"
 
-        return (
-            "I do not know your name yet."
-        )
+        return "Enaku unga peru theriyala professor"
 
-    # -------------------------------------------------
-    # SCREEN ANALYSIS
-    # -------------------------------------------------
+    # =====================================================
+    # CHROME
+    # =====================================================
 
     if (
-        "analyze screen" in command
-        or "analyze chart" in command
-        or "what is on my screen" in command
-        or "what's on my screen" in command
+        "chrome" in command
+        and (
+            "open" in command
+            or "start" in command
+            or "launch" in command
+        )
     ):
 
-        return analyze_screen()
+        try:
 
-    # -------------------------------------------------
-    # OPEN APPS
-    # -------------------------------------------------
+            subprocess.run(
+                ["open", "-a", "Google Chrome"]
+            )
 
-    if "open chrome" in command:
+            return "Chrome open panren professor"
 
-        return open_application(
-            "Google Chrome"
-        )
+        except:
 
-    if "open terminal" in command:
+            return "Chrome open panna mudiyala professor"
 
-        return open_application(
-            "Terminal"
-        )
+    # =====================================================
+    # GOOGLE
+    # =====================================================
 
-    if "open finder" in command:
+    if (
+        "google" in command
+        and "open" in command
+    ):
 
-        return open_application(
-            "Finder"
-        )
-
-    # -------------------------------------------------
-    # OPEN WEBSITES
-    # -------------------------------------------------
-
-    if "open youtube" in command:
-
-        return open_website(
-            "https://youtube.com"
-        )
-
-    if "open google" in command:
-
-        return open_website(
+        webbrowser.open(
             "https://google.com"
         )
 
-    if "open tradingview" in command:
+        return "Google open panren professor"
 
-        return open_website(
+    # =====================================================
+    # YOUTUBE
+    # =====================================================
+
+    if (
+        "youtube" in command
+        and "open" in command
+    ):
+
+        webbrowser.open(
+            "https://youtube.com"
+        )
+
+        return "YouTube open panren professor"
+
+    # =====================================================
+    # TRADINGVIEW
+    # =====================================================
+
+    if (
+        "tradingview" in command
+        and "open" in command
+    ):
+
+        webbrowser.open(
             "https://tradingview.com"
         )
 
-    # -------------------------------------------------
-    # SEARCH
-    # -------------------------------------------------
+        return "TradingView open panren professor"
 
-    if command.startswith("search google"):
+    # =====================================================
+    # GOOGLE SEARCH
+    # =====================================================
 
-        query = (
-            command
-            .replace(
-                "search google",
-                ""
+    if (
+        "search" in command
+        or (
+            "google" in command
+            and "open" not in command
+        )
+    ):
+
+        query = command
+
+        remove_words = [
+
+            "search",
+            "google",
+            "la",
+            "pannu",
+            "open"
+
+        ]
+
+        for word in remove_words:
+
+            query = query.replace(word, "")
+
+        query = query.strip()
+
+        if len(query) > 1:
+
+            webbrowser.open(
+
+                f"https://www.google.com/search?q={query}"
+
             )
-            .strip()
-        )
 
-        return search_google(query)
+            return f"{query} ah search panren professor"
 
-    if command.startswith("search youtube"):
+    # =====================================================
+    # CLICK ON SCREEN
+    # =====================================================
+    if "click" in command:
+        target = command.replace("click", "").strip()
+        if target:
+            try:
+                from smart_vision import click_text_on_screen
+                return click_text_on_screen(target)
+            except Exception as e:
+                return "Click panna mudiyala professor"
 
-        query = (
-            command
-            .replace(
-                "search youtube",
-                ""
-            )
-            .strip()
-        )
+    # =====================================================
+    # FIND ON SCREEN
+    # =====================================================
+    if "find" in command and "screen" not in command:
+        target = command.replace("find", "").strip()
+        if target:
+            try:
+                from smart_vision import find_text_on_screen
+                coords = find_text_on_screen(target)
+                if coords:
+                    return f"Found {target} at coordinates {coords[0]} and {coords[1]} professor."
+                return f"Could not find {target} on screen professor."
+            except Exception as e:
+                return "Find panna mudiyala professor"
 
-        return search_youtube(query)
+    # =====================================================
+    # FINANCIAL PRICES
+    # =====================================================
+    if any(keyword in command for keyword in ["price of", "how much is", "stock price of"]):
+        target = command
+        for keyword in ["price of", "how much is", "stock price of", "what is the", "tell me"]:
+            target = target.replace(keyword, "")
+        target = target.strip()
+        
+        ticker_map = {
+            "bitcoin": "BTC-USD",
+            "ethereum": "ETH-USD",
+            "apple": "AAPL",
+            "microsoft": "MSFT",
+            "google": "GOOGL",
+            "tesla": "TSLA",
+            "gold": "GC=F",
+            "crude oil": "CL=F",
+        }
+        ticker = ticker_map.get(target, target.upper())
+        try:
+            from smart_vision import get_financial_price
+            return get_financial_price(ticker)
+        except Exception as e:
+            return f"Failed to retrieve price for {target} professor."
 
-    # -------------------------------------------------
-    # AUTOMATION
-    # -------------------------------------------------
+    # =====================================================
+    # SCREEN / CHART ANALYSIS
+    # =====================================================
 
-    if "scroll down" in command:
+    if (
 
-        pyautogui.scroll(-800)
-
-        return "Scrolling down"
-
-    if "scroll up" in command:
-
-        pyautogui.scroll(800)
-
-        return "Scrolling up"
-
-    if command == "click":
-
-        pyautogui.click()
-
-        return "Clicked"
-
-    if "double click" in command:
-
-        pyautogui.doubleClick()
-
-        return "Double clicked"
-
-    if "right click" in command:
-
-        pyautogui.rightClick()
-
-        return "Right clicked"
-
-    if "copy" in command:
-
-        pyautogui.hotkey(
-            "command",
-            "c"
-        )
-
-        return "Copied"
-
-    if "paste" in command:
-
-        pyautogui.hotkey(
-            "command",
-            "v"
-        )
-
-        return "Pasted"
-
-    if "select all" in command:
-
-        pyautogui.hotkey(
-            "command",
-            "a"
-        )
-
-        return "Selected all"
-
-    if command.startswith("type"):
-
-        text = (
-            command
-            .replace(
-                "type",
-                ""
-            )
-            .strip()
-        )
-
-        pyautogui.write(text)
-
-        return f"Typed {text}"
-
-    return None
-
-
-# =====================================================
-# MAIN PROGRAM
-# =====================================================
-
-print("\nPROJECT SPYDER ONLINE")
-
-
-try:
-
-    with sd.InputStream(
-
-        channels=1,
-        samplerate=16000,
-        blocksize=1280,
-        dtype=np.int16,
-        callback=audio_callback
+        "screen" in command
+        or "chart" in command
+        or "analyze" in command
+        or "analyse" in command
 
     ):
 
-        print(
-            "\nWaiting for wake word..."
-        )
+        try:
 
-        while True:
+            from smart_vision import analyze_screen
+            result = analyze_screen()
 
-            audio = audio_queue.get()
+            return f"Professor, {result}"
 
-            prediction = owwModel.predict(
-                audio
-            )
+        except:
 
-            score = prediction[
-                "hey_jarvis"
-            ]
+            return "Analyze panna mudiyala professor"
 
-            print(
-                f"Wake score: {score:.2f}",
-                end="\r"
-            )
+    # =====================================================
+    # SHUTDOWN
+    # =====================================================
 
-            # =============================================
-            # WAKE DETECTED
-            # =============================================
+    if (
 
-            if score > 0.50:
+        "shutdown" in command
+        or "stop" in command
+        or "bye" in command
+        or "exit" in command
+        or "close" in command
 
-                print(
-                    "\n\nWake word detected!"
+    ):
+
+        speak("Project Spyder shutdown aaguthu professor")
+
+        os._exit(0)
+    # =====================================================
+    # DYNAMIC APP LAUNCHER
+    # =====================================================
+
+    if (
+        "open" in command
+        or "launch" in command
+    ):
+
+        app_name = command
+
+        remove_words = [
+            "open",
+            "launch",
+            "start",
+            "pannu",
+            "professor"
+        ]
+
+        for word in remove_words:
+            app_name = app_name.replace(word, "")
+
+        app_name = app_name.strip().title()
+
+        if len(app_name) > 1:
+            return open_application(app_name)
+
+    # =====================================================
+    # DEFAULT AI
+    # =====================================================
+
+    return ask_ai(command)
+
+
+# =========================================================
+# SPEECH RECOGNITION
+# =========================================================
+
+# --- Wake word recognizer: fast, short chunks ---
+# Low pause_threshold so it doesn't wait long after speech ends
+wake_recognizer = sr.Recognizer()
+wake_recognizer.dynamic_energy_threshold = True
+wake_recognizer.energy_threshold = 400        # More sensitive - picks up quieter speech
+wake_recognizer.pause_threshold = 0.6         # Slightly more tolerant pause
+wake_recognizer.non_speaking_duration = 0.3
+
+# --- Command recognizer: waits for full sentence ---
+# Higher pause_threshold so user can finish speaking before it stops
+recognizer = sr.Recognizer()
+recognizer.dynamic_energy_threshold = True
+recognizer.energy_threshold = 400
+recognizer.pause_threshold = 1.5        # Wait 1.5s of silence before stopping
+recognizer.non_speaking_duration = 0.8  # More forgiving mid-sentence gaps
+
+
+# =========================================================
+# WAKE WORD CONFIG
+# =========================================================
+
+WAKE_WORDS = [
+    # Correct forms
+    "jarvis", "hey jarvis",
+    # Common Whisper mishearings
+    "jarves", "javis", "jarbus", "jarvus", "jarvas", "jarvis",
+    "travis", "hey travis",
+    "service", "hey service",
+    "joe vis", "jovis",
+    "dallas", "hey dallas",        # observed mishearing
+    "doris", "hey doris",          # observed mishearing
+    "alice", "hey alice", "heads alice",  # observed mishearing
+    "davis", "hey davis",
+    "dennis", "hey dennis",
+    "paris", "hey paris",
+    "boris", "hey boris",
+    "harris", "hey harris",
+    "darvis", "hey darvis",
+    "gervis", "hey gervis",
+    "jervis", "hey jervis",
+    "nervous", "hey nervous",
+    "harvest", "hey harvest",
+    "larvis", "hey larvis",
+    "charvis", "hey charvis",
+    "hey jess", "jess",
+    "hey jazz", "jazz",
+    "zavis", "hey zavis",
+    "zawis", "hey zawis",
+    "xarus", "hey xarus",
+    "devils", "hey devils",
+    "whis", "heads out whis",
+    "joe's", "hey joe's",
+    "joeis", "hey joeis",
+    "driving", "hey driving",
+    "job is", "hey job is",
+    "java", "hey java",
+    "jar", "hey jar",
+]
+CHUNK_DURATION = 2  # seconds of audio per wake word check
+SAMPLE_RATE = 16000
+
+whisper_model = None  # Will be loaded in background thread
+
+# Additional wake word regex patterns (compiled for fast matching)
+WAKE_EXTRA_PATTERNS = [
+    # Handles "jarvis" appearing anywhere in short utterances
+    r'\bjarvis\b', r'\bhey\s+jarvis\b',
+]
+
+
+# =========================================================
+# MAIN ASSISTANT LOOP
+# =========================================================
+
+def assistant_loop():
+
+    global whisper_model
+
+    # =====================================================
+    # Load Whisper model in background (GUI stays responsive)
+    # =====================================================
+
+    status_label.configure(
+        text="Loading Whisper Model... Please wait."
+    )
+
+    print("Loading Whisper model (base — fast)...")
+
+    whisper_model = WhisperModel(
+        "base",
+        compute_type="int8"
+    )
+
+    print("Whisper model loaded!")
+    print("Wake word detector ready — Say 'Hey Jarvis' or 'Jarvis' to activate...")
+
+    status_label.configure(
+        text="Calibrating microphone..."
+    )
+    try:
+        with sr.Microphone() as source:
+            # Calibrate both recognizers for ambient noise
+            wake_recognizer.adjust_for_ambient_noise(source, duration=1.0)
+            recognizer.energy_threshold = wake_recognizer.energy_threshold
+            recognizer.adjust_for_ambient_noise(source, duration=0.5)
+    except Exception as e:
+        print("Calibrate error:", e)
+
+    is_awake = False
+
+    while True:
+
+        try:
+            if is_awake:
+                status_label.configure(
+                    text="Listening for command..."
+                )
+                wake_label.configure(
+                    text="Always Listening Mode"
+                )
+            else:
+                status_label.configure(
+                    text="Say 'Hey Jarvis' to wake up..."
+                )
+                wake_label.configure(
+                    text="Sleeping / Standby Mode"
                 )
 
-                speak("Yes Professor")
+            # Use a shorter chunk and faster recognizer when listening for wake word
+            # Use the full command recognizer (longer pause_threshold) for commands
+            if not is_awake:
+                with sr.Microphone() as source:
+                    audio_data = wake_recognizer.listen(
+                        source,
+                        timeout=None,
+                        phrase_time_limit=4  # "Hey Jarvis" — give 4s to avoid cutting off
+                    )
+            else:
+                with sr.Microphone() as source:
+                    audio_data = recognizer.listen(
+                        source,
+                        timeout=None,
+                        phrase_time_limit=15  # Give user up to 15s to finish command
+                    )
 
-                # =========================================
-                # CONVERSATION MODE
-                # =========================================
+            status_label.configure(
+                text="Transcribing..."
+            )
 
-                while True:
+            with open("command.wav", "wb") as f:
+                f.write(audio_data.get_wav_data())
 
-                    try:
+            # Use beam_size=1 (greedy) for wake word → instant
+            # Use beam_size=3 for commands → accurate but still fast
+            current_beam = 1 if not is_awake else 3
 
-                        with sr.Microphone() as source:
+            segments, info = whisper_model.transcribe(
+                "command.wav",
+                language="en",
+                beam_size=current_beam,
+                vad_filter=True,
+                vad_parameters=dict(
+                    min_silence_duration_ms=300,
+                    speech_pad_ms=500,
+                    threshold=0.35,
+                ),
+                condition_on_previous_text=False
+            )
 
-                            print(
-                                "\nListening..."
-                            )
+            command = ""
+            for segment in segments:
+                # Skip segments where Whisper is not confident there's speech
+                if segment.no_speech_prob > 0.6:
+                    continue
+                command += segment.text
+            command = command.strip()
 
-                            recognizer.adjust_for_ambient_noise(
-                                source,
-                                duration=0.5
-                            )
+            # Skip empty or too-short transcriptions
+            if len(command) < 2:
+                continue
 
-                            audio = recognizer.listen(
-                                source,
-                                timeout=8,
-                                phrase_time_limit=10
-                            )
+            # Detect hallucinated repetitive output (e.g. "mute, mute, mute, mute")
+            words = command.lower().split()
+            if len(words) > 4:
+                unique_words = set(w.strip(',.!?') for w in words)
+                if len(unique_words) <= 3:
+                    print(f"[Hallucination filtered]: '{command}'")
+                    continue
 
-                        print(
-                            "Transcribing..."
-                        )
+            # Apply corrections (Whisper mishearings + Tanglish)
+            corrections = {
+                # Wake word corrections
+                "dallas": "jarvis", "doris": "jarvis", "alice": "jarvis",
+                "davis": "jarvis", "dennis": "jarvis", "paris": "jarvis",
+                "boris": "jarvis", "harris": "jarvis", "darvis": "jarvis",
+                "gervis": "jarvis", "jervis": "jarvis", "nervous": "jarvis",
+                "harvest": "jarvis", "larvis": "jarvis", "charvis": "jarvis",
+                "jarves": "jarvis", "javis": "jarvis", "jarvus": "jarvis",
+                "jarvas": "jarvis", "jarbus": "jarvis",
+                "zavis": "jarvis", "zawis": "jarvis", "xarus": "jarvis",
+                "devils": "jarvis", "heads out whis": "hey jarvis",
+                "heads out, whis": "hey jarvis", "whis": "jarvis",
+                "joe's": "jarvis", "joeis": "jarvis", "driving": "jarvis",
+                "job is": "jarvis", "java": "jarvis", "jar": "jarvis",
+                # Tanglish action words
+                "edu screenshot": "take screenshot",
+                "eduthu screenshot": "take screenshot",
+                "screenshot edu": "take screenshot",
+                "screenshot eduthu": "take screenshot",
+                # App / website corrections
+                "gugel": "google", "goggle": "google",
+                "crome": "chrome", "krom": "chrome",
+                "you tube": "youtube", "trading view": "tradingview",
+                # System command corrections
+                "walume": "volume", "bolume": "volume", "volum": "volume",
+                "walum": "volume", "valom": "volume",
+                "brightnes": "brightness", "brighness": "brightness",
+                "brigtness": "brightness", "brighteness": "brightness",
+                "screenshut": "screenshot", "screnshot": "screenshot",
+                "screen shut": "screenshot", "screen shot": "screenshot",
+                "increse": "increase", "increese": "increase",
+                "decrese": "decrease", "decreese": "decrease",
+                "meut": "mute", "mew": "mute", "meute": "mute",
+                "unmew": "unmute", "unmeut": "unmute",
+                "analize": "analyze", "analyse": "analyze",
+                "blu tooth": "bluetooth", "blue tooth": "bluetooth",
+                "wi fi": "wifi", "why fi": "wifi",
+                "dark mold": "dark mode", "doc mode": "dark mode",
+            }
 
-                        with open(
-                            "command.wav",
-                            "wb"
-                        ) as f:
+            # Lowercase the command and clean basic punctuation for robust comparison
+            command = command.lower().strip()
+            for char in [".", ",", "!", "?", "-", ";", ":"]:
+                command = command.replace(char, "")
+            command = command.strip()
 
-                            f.write(
-                                audio.get_wav_data()
-                            )
+            for wrong, right in corrections.items():
+                command = re.sub(r'\b' + re.escape(wrong) + r'\b', right, command)
 
-                        segments, _ = whisper_model.transcribe(
-                            "command.wav"
-                        )
+            if len(command) < 2:
+                continue
 
-                        command = ""
+            command_lower = command
 
-                        for segment in segments:
+            if not is_awake:
+                # Check for wake word
+                wake_detected = any(w in command_lower for w in WAKE_WORDS) or "wake up" in command_lower
+                if wake_detected:
+                    print(f"\n*** WAKE WORD DETECTED: '{command}' ***\n")
+                    is_awake = True
+                    speak("Yes Professor")
+                    wait_for_speech()
+                else:
+                    print(f"[Standby Mode - Ignored]: '{command}'")
+            else:
+                # Check for sleep command
+                sleep_detected = any(s in command_lower for s in ["go to sleep", "sleep now", "goodbye", "bye", "exit system"])
+                if sleep_detected:
+                    print(f"\n*** GOING TO SLEEP ***\n")
+                    is_awake = False
+                    speak("Going to sleep professor")
+                    wait_for_speech()
+                else:
+                    print(f"\nRAW COMMAND: {command}\n")
 
-                            command += segment.text
+                    output_box.insert(
+                        "end",
+                        f"\nYou: {command}\n"
+                    )
+                    output_box.see("end")
 
-                        command = (
-                            command
-                            .strip()
-                        )
+                    response = handle_command(command)
+                    speak(response)
+                    wait_for_speech()
 
-                        print(
-                            f"\nYou: {command}"
-                        )
+        except Exception as e:
+            output_box.insert(
+                "end",
+                f"\nLoop Error: {e}\n"
+            )
+            output_box.see("end")
 
-                        # =================================
-                        # EMPTY SPEECH
-                        # =================================
 
-                        if not command.strip():
+# =========================================================
+# EXIT BUTTON
+# =========================================================
 
-                            print(
-                                "No speech detected"
-                            )
+exit_button = ctk.CTkButton(
 
-                            continue
+    app,
 
-                        lower_command = (
-                            command.lower()
-                        )
+    text="EXIT",
 
-                        # =================================
-                        # EXIT COMMANDS
-                        # =================================
+    width=200,
 
-                        exit_words = [
+    height=60,
 
-                            "exit",
-                            "quit",
-                            "shutdown",
-                            "shut down",
-                            "stop spyder",
-                            "stop spider",
-                            "close",
-                            "terminate",
-                            "power off",
-                            "goodbye",
-                            "bye"
+    font=("Arial", 22, "bold"),
 
-                        ]
+    fg_color="red",
 
-                        if any(
-                            word in lower_command
-                            for word in exit_words
-                        ):
+    command=lambda: os._exit(0)
 
-                            speak(
-                                "Shutting down Project Spyder."
-                            )
+)
 
-                            engine.stop()
+exit_button.pack(pady=20)
 
-                            raise SystemExit
 
-                        # =================================
-                        # STANDBY MODE
-                        # =================================
+# =========================================================
+# START THREAD
+# =========================================================
 
-                        standby_words = [
+threading.Thread(
 
-                            "go to sleep",
-                            "sleep mode",
-                            "stop listening",
-                            "standby"
+    target=assistant_loop,
 
-                        ]
+    daemon=True
 
-                        if any(
-                            word in lower_command
-                            for word in standby_words
-                        ):
+).start()
 
-                            speak(
-                                "Returning to standby mode."
-                            )
 
-                            print(
-                                "\nWaiting for wake word..."
-                            )
+# =========================================================
+# START GUI
+# =========================================================
 
-                            break
-
-                        # =================================
-                        # ACTIONS
-                        # =================================
-
-                        response = handle_action(
-                            lower_command
-                        )
-
-                        # =================================
-                        # AI FALLBACK
-                        # =================================
-
-                        if response is None:
-
-                            response = ask_ai(
-                                lower_command
-                            )
-
-                        speak(response)
-
-                    except sr.WaitTimeoutError:
-
-                        print(
-                            "\nListening timeout..."
-                        )
-
-                        continue
-
-                    except KeyboardInterrupt:
-
-                        raise SystemExit
-
-                    except Exception as e:
-
-                        print(
-                            f"\nError: {e}"
-                        )
-
-            time.sleep(0.05)
-
-except KeyboardInterrupt:
-
-    print(
-        "\n\nPROJECT SPYDER OFFLINE"
-    )
+app.mainloop()
